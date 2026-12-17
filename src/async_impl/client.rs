@@ -2366,6 +2366,10 @@ impl ClientBuilder {
     }
 
     /// Adds a filter for valid IP addresses during connections.
+    ///
+    /// # Optional
+    ///
+    /// This requires the optional `hickory-dns` feature to be enabled.
     #[cfg(feature = "hickory-dns")]
     pub fn ip_filter(mut self, filter: fn(std::net::IpAddr) -> bool) -> ClientBuilder {
         self.config.ip_filter = Some(filter);
