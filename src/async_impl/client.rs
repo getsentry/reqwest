@@ -173,6 +173,7 @@ struct Config {
     connection_verbose: bool,
     pool_idle_timeout: Option<Duration>,
     pool_max_idle_per_host: usize,
+    tcp_linger: Option<Duration>,
     tcp_keepalive: Option<Duration>,
     tcp_keepalive_interval: Option<Duration>,
     tcp_keepalive_retries: Option<u32>,
@@ -219,6 +220,10 @@ struct Config {
     http2_max_frame_size: Option<u32>,
     #[cfg(feature = "http2")]
     http2_max_header_list_size: Option<u32>,
+    #[cfg(feature = "http2")]
+    http2_header_table_size: Option<u32>,
+    #[cfg(feature = "http2")]
+    http2_max_concurrent_streams: Option<u32>,
     #[cfg(feature = "http2")]
     http2_keep_alive_interval: Option<Duration>,
     #[cfg(feature = "http2")]
@@ -303,6 +308,7 @@ impl ClientBuilder {
                 connection_verbose: false,
                 pool_idle_timeout: Some(Duration::from_secs(90)),
                 pool_max_idle_per_host: usize::MAX,
+                tcp_linger: None,
                 tcp_keepalive: Some(Duration::from_secs(15)),
                 tcp_keepalive_interval: Some(Duration::from_secs(15)),
                 tcp_keepalive_retries: Some(3),
@@ -349,6 +355,10 @@ impl ClientBuilder {
                 http2_max_frame_size: None,
                 #[cfg(feature = "http2")]
                 http2_max_header_list_size: None,
+                #[cfg(feature = "http2")]
+                http2_header_table_size: None,
+                #[cfg(feature = "http2")]
+                http2_max_concurrent_streams: None,
                 #[cfg(feature = "http2")]
                 http2_keep_alive_interval: None,
                 #[cfg(feature = "http2")]
@@ -925,6 +935,7 @@ impl ClientBuilder {
 
         connector_builder.set_timeout(config.connect_timeout);
         connector_builder.set_verbose(config.connection_verbose);
+        connector_builder.set_linger(config.tcp_linger);
         connector_builder.set_keepalive(config.tcp_keepalive);
         connector_builder.set_keepalive_interval(config.tcp_keepalive_interval);
         connector_builder.set_keepalive_retries(config.tcp_keepalive_retries);
@@ -967,6 +978,12 @@ impl ClientBuilder {
             }
             if let Some(http2_max_header_list_size) = config.http2_max_header_list_size {
                 builder.http2_max_header_list_size(http2_max_header_list_size);
+            }
+            if let Some(http2_header_table_size) = config.http2_header_table_size {
+                builder.http2_header_table_size(http2_header_table_size);
+            }
+            if let Some(http2_max_concurrent_streams) = config.http2_max_concurrent_streams {
+                builder.http2_max_concurrent_streams(http2_max_concurrent_streams);
             }
             if let Some(http2_keep_alive_interval) = config.http2_keep_alive_interval {
                 builder.http2_keep_alive_interval(http2_keep_alive_interval);
@@ -1650,6 +1667,30 @@ impl ClientBuilder {
         self
     }
 
+    /// Sets the header table size to use for HTTP2.
+    ///
+    /// Passing `None` will do nothing.
+    ///
+    /// If not set, hyper will use a default.
+    #[cfg(feature = "http2")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "http2")))]
+    pub fn http2_header_table_size(mut self, sz: impl Into<Option<u32>>) -> ClientBuilder {
+        self.config.http2_header_table_size = sz.into();
+        self
+    }
+
+    /// Sets the `SETTINGS_MAX_CONCURRENT_STREAMS` option for HTTP2 connections.
+    ///
+    /// Passing `None` will do nothing.
+    ///
+    /// The default value is determined by the `h2` crate.
+    #[cfg(feature = "http2")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "http2")))]
+    pub fn http2_max_concurrent_streams(mut self, max: impl Into<Option<u32>>) -> ClientBuilder {
+        self.config.http2_max_concurrent_streams = max.into();
+        self
+    }
+
     /// Sets an interval for HTTP2 Ping frames should be sent to keep a connection alive.
     ///
     /// Pass `None` to disable HTTP2 keep-alive.
@@ -1696,6 +1737,21 @@ impl ClientBuilder {
     /// Default is `true`.
     pub fn tcp_nodelay(mut self, enabled: bool) -> ClientBuilder {
         self.config.nodelay = enabled;
+        self
+    }
+
+    /// Configure `SO_LINGER` on TCP connections.
+    ///
+    /// `None` uses the socket default. Zero resets the connection on close and
+    /// discards unsent data. A nonzero duration can delay close while pending
+    /// data is sent.
+    ///
+    /// It does not apply to Unix sockets, Windows named pipes, or HTTP/3.
+    pub fn tcp_linger<D>(mut self, val: D) -> ClientBuilder
+    where
+        D: Into<Option<Duration>>,
+    {
+        self.config.tcp_linger = val.into();
         self
     }
 
@@ -2679,13 +2735,13 @@ impl Client {
             #[cfg(feature = "http3")]
             http::Version::HTTP_3 if self.inner.h3_client.is_some() => {
                 let mut req = builder.body(body).expect("valid request parts");
-                *req.headers_mut() = headers.clone();
+                *req.headers_mut() = headers;
                 let mut h3 = self.inner.h3_client.as_ref().unwrap().clone();
                 ResponseFuture::H3(h3.call(req))
             }
             _ => {
                 let mut req = builder.body(body).expect("valid request parts");
-                *req.headers_mut() = headers.clone();
+                *req.headers_mut() = headers;
                 let mut hyper = self.inner.hyper.clone();
                 ResponseFuture::Default(hyper.call(req))
             }
@@ -2709,7 +2765,6 @@ impl Client {
             inner: PendingInner::Request(Box::pin(PendingRequest {
                 method,
                 url,
-                headers,
 
                 client: self.inner.clone(),
 
@@ -3056,7 +3111,6 @@ pin_project! {
     struct PendingRequest {
         method: Method,
         url: Url,
-        headers: HeaderMap,
 
         client: Arc<ClientRef>,
 
