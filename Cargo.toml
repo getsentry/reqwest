@@ -129,7 +129,7 @@ tower-http = { version = "0.7.1", default-features = false, features = ["follow-
 pin-project-lite = "0.2.11"
 
 # Optional deps...
-rustls-pki-types = { version = "1.11.0", features = ["alloc"], optional = true } 
+rustls-pki-types = { version = "1.11.0", features = ["std"], optional = true }
 mime = { version = "0.3.16", optional = true }
 
 # native-tls
