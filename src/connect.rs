@@ -146,10 +146,16 @@ where {
         if let Some(ip_filter) = self.ip_filter {
             let filter_service = ServiceBuilder::new()
                 .layer(FilterLayer::new(move |request: Unnameable| {
-                    let is_valid_ip = request.0.host().map_or_default(|host| match host.parse() {
-                        Ok(ip) => ip_filter(ip),
-                        _ => true,
-                    });
+                    let is_valid_ip = request
+                        .0
+                        .host()
+                        .and_then(|host| {
+                            host.trim_start_matches('[')
+                                .trim_end_matches(']')
+                                .parse()
+                                .ok()
+                        })
+                        .map_or(true, ip_filter);
 
                     if is_valid_ip {
                         Ok(request)
