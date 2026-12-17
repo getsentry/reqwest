@@ -248,8 +248,7 @@ struct Config {
     #[cfg(feature = "cookies")]
     cookie_store: Option<Arc<dyn cookie::CookieStore>>,
     hickory_dns: bool,
-    #[cfg(feature = "hickory-dns")]
-    ip_filter: fn(std::net::IpAddr) -> bool,
+    ip_filter: Option<fn(std::net::IpAddr) -> bool>,
     error: Option<crate::Error>,
     https_only: bool,
     #[cfg(feature = "http3")]
@@ -381,8 +380,7 @@ impl ClientBuilder {
                 interface: None,
                 nodelay: true,
                 hickory_dns: cfg!(feature = "hickory-dns"),
-                #[cfg(feature = "hickory-dns")]
-                ip_filter: |_| true,
+                ip_filter: None,
                 #[cfg(feature = "cookies")]
                 cookie_store: None,
                 https_only: false,
@@ -441,7 +439,9 @@ impl ClientBuilder {
             let mut resolver: Arc<dyn Resolve> = match config.hickory_dns {
                 false => Arc::new(GaiResolver::new()),
                 #[cfg(feature = "hickory-dns")]
-                true => Arc::new(HickoryDnsResolver::new(config.ip_filter)),
+                true => Arc::new(HickoryDnsResolver::new(
+                    config.ip_filter.unwrap_or(|_| true),
+                )),
                 #[cfg(not(feature = "hickory-dns"))]
                 true => unreachable!("hickory-dns shouldn't be enabled unless the feature is"),
             };
@@ -629,6 +629,7 @@ impl ClientBuilder {
                         config.interface.as_deref(),
                         config.nodelay,
                         config.tls_info,
+                        config.ip_filter,
                     )?
                 }
                 #[cfg(feature = "__native-tls")]
@@ -653,6 +654,7 @@ impl ClientBuilder {
                     config.interface.as_deref(),
                     config.nodelay,
                     config.tls_info,
+                    config.ip_filter,
                 ),
                 #[cfg(feature = "__rustls")]
                 TlsBackend::BuiltRustls(conn) => {
@@ -697,6 +699,7 @@ impl ClientBuilder {
                         config.interface.as_deref(),
                         config.nodelay,
                         config.tls_info,
+                        config.ip_filter,
                     )
                 }
                 #[cfg(feature = "__rustls")]
@@ -901,6 +904,7 @@ impl ClientBuilder {
                         config.interface.as_deref(),
                         config.nodelay,
                         config.tls_info,
+                        config.ip_filter,
                     )
                 }
                 #[cfg(any(feature = "__native-tls", feature = "__rustls",))]
@@ -1126,8 +1130,6 @@ impl ClientBuilder {
                 proxies_maybe_http_custom_headers,
                 https_only: config.https_only,
                 redirect_policy_desc,
-                #[cfg(feature = "hickory-dns")]
-                ip_filter: config.ip_filter,
             }),
         })
     }
@@ -2363,14 +2365,10 @@ impl ClientBuilder {
         }
     }
 
-    /// Adds a filter for valid IP addresses during DNS lookup.
-    ///
-    /// # Optional
-    ///
-    /// This requires the optional `hickory-dns` feature to be enabled.
+    /// Adds a filter for valid IP addresses during connections.
     #[cfg(feature = "hickory-dns")]
     pub fn ip_filter(mut self, filter: fn(std::net::IpAddr) -> bool) -> ClientBuilder {
-        self.config.ip_filter = filter;
+        self.config.ip_filter = Some(filter);
         self
     }
 
@@ -2699,13 +2697,6 @@ impl Client {
         // check if we're in https_only mode and check the scheme of the current URL
         if self.inner.https_only && url.scheme() != "https" {
             return Pending::new_err(error::url_bad_scheme(url));
-        }
-
-        #[cfg(feature = "hickory-dns")]
-        if let Err(err) = validate_url(self.inner.ip_filter, &url) {
-            return Pending {
-                inner: PendingInner::Error(Some(err)),
-            };
         }
 
         // insert default headers in the request headers
@@ -3055,8 +3046,6 @@ struct ClientRef {
     proxies_maybe_http_custom_headers: bool,
     https_only: bool,
     redirect_policy_desc: Option<String>,
-    #[cfg(feature = "hickory-dns")]
-    ip_filter: fn(IpAddr) -> bool,
 }
 
 impl ClientRef {
@@ -3216,11 +3205,6 @@ impl Future for PendingRequest {
             }
         };
 
-        #[cfg(feature = "hickory-dns")]
-        if let Err(err) = validate_url(self.client.ip_filter, &self.url) {
-            return Poll::Ready(Err(err));
-        }
-
         let res = Response::new(
             res,
             self.url.clone(),
@@ -3242,21 +3226,6 @@ impl fmt::Debug for Pending {
             PendingInner::Error(ref err) => f.debug_struct("Pending").field("error", err).finish(),
         }
     }
-}
-
-#[cfg(feature = "hickory-dns")]
-fn validate_url(ip_filter: fn(IpAddr) -> bool, url: &Url) -> Result<(), crate::Error> {
-    let is_valid_ip = match url.host() {
-        Some(url::Host::Ipv4(ip)) => (ip_filter)(IpAddr::V4(ip)),
-        Some(url::Host::Ipv6(ip)) => (ip_filter)(IpAddr::V6(ip)),
-        _ => true,
-    };
-
-    if !is_valid_ip {
-        let e = crate::dns::hickory::ResolveError::Restricted;
-        return Err(crate::Error::new(crate::error::Kind::Request, Some(e)));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
