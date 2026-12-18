@@ -13,7 +13,9 @@ use pin_project_lite::pin_project;
 use tower::util::{BoxCloneSyncServiceLayer, MapRequestLayer};
 #[cfg(feature = "__tls")]
 use tower::ServiceExt;
-use tower::{timeout::TimeoutLayer, util::BoxCloneSyncService, ServiceBuilder};
+use tower::{
+    filter::FilterLayer, timeout::TimeoutLayer, util::BoxCloneSyncService, ServiceBuilder,
+};
 use tower_service::Service;
 
 use std::future::Future;
@@ -74,6 +76,7 @@ pub(crate) struct ConnectorBuilder {
     proxies: Arc<Vec<ProxyMatcher>>,
     verbose: verbose::Wrapper,
     timeout: Option<Duration>,
+    ip_filter: Option<fn(IpAddr) -> bool>,
     #[cfg(feature = "__tls")]
     nodelay: bool,
     #[cfg(feature = "__tls")]
@@ -122,7 +125,7 @@ where {
             log::trace!("windows_named_pipe() set, proxies are ignored");
         }
 
-        if layers.is_empty() {
+        if layers.is_empty() && self.ip_filter.is_none() {
             // we have no user-provided layers, only use concrete types
             base_service.simple_timeout = self.timeout;
             return Connector::Simple(base_service);
@@ -138,6 +141,33 @@ where {
 
         for layer in layers {
             service = ServiceBuilder::new().layer(layer).service(service);
+        }
+
+        if let Some(ip_filter) = self.ip_filter {
+            let filter_service = ServiceBuilder::new()
+                .layer(FilterLayer::new(move |request: Unnameable| {
+                    let is_valid_ip = request
+                        .0
+                        .host()
+                        .and_then(|host| {
+                            host.trim_start_matches('[')
+                                .trim_end_matches(']')
+                                .parse()
+                                .ok()
+                        })
+                        .map_or(true, ip_filter);
+
+                    if is_valid_ip {
+                        Ok(request)
+                    } else {
+                        Err(crate::Error::new(
+                            crate::error::Kind::Request,
+                            Some("destination is restricted".to_owned()),
+                        ))
+                    }
+                }))
+                .service(service);
+            service = BoxCloneSyncService::new(filter_service);
         }
 
         // now we handle the concrete stuff - any `connect_timeout`,
@@ -188,6 +218,7 @@ where {
         ))]
         interface: Option<&str>,
         nodelay: bool,
+        ip_filter: Option<fn(IpAddr) -> bool>,
     ) -> ConnectorBuilder
     where
         T: Into<Option<IpAddr>>,
@@ -221,6 +252,7 @@ where {
             unix_socket: None,
             #[cfg(target_os = "windows")]
             windows_named_pipe: None,
+            ip_filter,
         }
     }
 
@@ -246,6 +278,7 @@ where {
         interface: Option<&str>,
         nodelay: bool,
         tls_info: bool,
+        ip_filter: Option<fn(IpAddr) -> bool>,
     ) -> crate::Result<ConnectorBuilder>
     where
         T: Into<Option<IpAddr>>,
@@ -272,6 +305,7 @@ where {
             interface,
             nodelay,
             tls_info,
+            ip_filter,
         ))
     }
 
@@ -297,6 +331,7 @@ where {
         interface: Option<&str>,
         nodelay: bool,
         tls_info: bool,
+        ip_filter: Option<fn(IpAddr) -> bool>,
     ) -> ConnectorBuilder
     where
         T: Into<Option<IpAddr>>,
@@ -328,6 +363,7 @@ where {
             tls_info,
             user_agent,
             timeout: None,
+            ip_filter,
             #[cfg(feature = "socks")]
             resolver: None,
             #[cfg(unix)]
@@ -359,6 +395,7 @@ where {
         interface: Option<&str>,
         nodelay: bool,
         tls_info: bool,
+        ip_filter: Option<fn(IpAddr) -> bool>,
     ) -> ConnectorBuilder
     where
         T: Into<Option<IpAddr>>,
@@ -403,6 +440,7 @@ where {
             tls_info,
             user_agent,
             timeout: None,
+            ip_filter,
             #[cfg(feature = "socks")]
             resolver: None,
             #[cfg(unix)]
