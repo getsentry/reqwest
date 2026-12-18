@@ -934,6 +934,7 @@ impl ClientBuilder {
                 ))]
                 config.interface.as_deref(),
                 config.nodelay,
+                config.ip_filter,
             )
         };
 
