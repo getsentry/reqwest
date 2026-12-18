@@ -248,6 +248,7 @@ struct Config {
     #[cfg(feature = "cookies")]
     cookie_store: Option<Arc<dyn cookie::CookieStore>>,
     hickory_dns: bool,
+    ip_filter: Option<fn(std::net::IpAddr) -> bool>,
     error: Option<crate::Error>,
     https_only: bool,
     #[cfg(feature = "http3")]
@@ -379,6 +380,7 @@ impl ClientBuilder {
                 interface: None,
                 nodelay: true,
                 hickory_dns: cfg!(feature = "hickory-dns"),
+                ip_filter: None,
                 #[cfg(feature = "cookies")]
                 cookie_store: None,
                 https_only: false,
@@ -437,7 +439,9 @@ impl ClientBuilder {
             let mut resolver: Arc<dyn Resolve> = match config.hickory_dns {
                 false => Arc::new(GaiResolver::new()),
                 #[cfg(feature = "hickory-dns")]
-                true => Arc::new(HickoryDnsResolver::default()),
+                true => Arc::new(HickoryDnsResolver::new(
+                    config.ip_filter.unwrap_or(|_| true),
+                )),
                 #[cfg(not(feature = "hickory-dns"))]
                 true => unreachable!("hickory-dns shouldn't be enabled unless the feature is"),
             };
@@ -625,6 +629,7 @@ impl ClientBuilder {
                         config.interface.as_deref(),
                         config.nodelay,
                         config.tls_info,
+                        config.ip_filter,
                     )?
                 }
                 #[cfg(feature = "__native-tls")]
@@ -649,6 +654,7 @@ impl ClientBuilder {
                     config.interface.as_deref(),
                     config.nodelay,
                     config.tls_info,
+                    config.ip_filter,
                 ),
                 #[cfg(feature = "__rustls")]
                 TlsBackend::BuiltRustls(conn) => {
@@ -693,6 +699,7 @@ impl ClientBuilder {
                         config.interface.as_deref(),
                         config.nodelay,
                         config.tls_info,
+                        config.ip_filter,
                     )
                 }
                 #[cfg(feature = "__rustls")]
@@ -897,6 +904,7 @@ impl ClientBuilder {
                         config.interface.as_deref(),
                         config.nodelay,
                         config.tls_info,
+                        config.ip_filter,
                     )
                 }
                 #[cfg(any(feature = "__native-tls", feature = "__rustls",))]
@@ -926,6 +934,7 @@ impl ClientBuilder {
                 ))]
                 config.interface.as_deref(),
                 config.nodelay,
+                config.ip_filter,
             )
         };
 
@@ -2355,6 +2364,17 @@ impl ClientBuilder {
         {
             self
         }
+    }
+
+    /// Adds a filter for valid IP addresses during connections.
+    ///
+    /// # Optional
+    ///
+    /// This requires the optional `hickory-dns` feature to be enabled.
+    #[cfg(feature = "hickory-dns")]
+    pub fn ip_filter(mut self, filter: fn(std::net::IpAddr) -> bool) -> ClientBuilder {
+        self.config.ip_filter = Some(filter);
+        self
     }
 
     /// Override DNS resolution for specific domains to a particular IP address.
